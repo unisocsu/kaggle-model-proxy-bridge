@@ -1,0 +1,4 @@
+kaggle>=2.2
+openai>=1.0
+python-dotenv>=1.0
+six>=1.16

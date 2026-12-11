@@ -1,0 +1,7 @@
+kaggle>=2.2
+openai>=1.0
+python-dotenv>=1.0
+six>=1.16
+pywebview>=5.0
+# אופציונלי: להרצת בנצ'מרקים מקומית עם ה-SDK
+# kaggle-benchmarks
