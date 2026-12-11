@@ -1,5 +1,10 @@
 # Kaggle Bridge for OpenCode
 
+🌐 **[English](#english)** | **[עברית](#עברית)**
+
+<a id="english"></a>
+## English
+
 A local, OpenAI-compatible bridge that lets [OpenCode](https://opencode.ai) (and any
 agent that speaks the OpenAI API) use the models behind **Kaggle Model Proxy** —
 instead of the Kaggle web UI.
@@ -148,3 +153,156 @@ is already listening by the time OpenCode opens.
 | `netfix.py`, `sitecustomize.py` | TLS fix for SSL-inspecting networks |
 | `installer/setup_bridge.py` | Tk installer wizard |
 | `build_bridge_installer.ps1` | PyInstaller build |
+
+---
+
+<a id="עברית"></a>
+## עברית
+
+גשר מקומי, תואם-OpenAI, שמאפשר ל-[OpenCode](https://opencode.ai) (וכל סוכן שמדבר
+בפרוטוקול OpenAI) להשתמש במודלים שמאחורי **Kaggle Model Proxy** — במקום ממשק
+האתר של Kaggle.
+
+מריצים דמון קטן ברקע; OpenCode פונה ל-`http://127.0.0.1:8766/v1` עם מפתח API
+כלשהו, והגשר מעביר את הבקשות ל-Kaggle עם המפתח האמיתי שלכם.
+
+```
+OpenCode  ──HTTP──▶  kaggle_bridge.py (127.0.0.1:8766/v1)  ──▶  Kaggle Model Proxy
+                            ▲
+                       bridge_daemon.py  (הפעלה אוטומטית, רענון מפתחות ומודלים)
+```
+
+### מה זה עושה
+
+- **מפיק ומחדש מפתחות Model Proxy.** `kaggle benchmarks init -y` רץ מחדש כ-3
+  דקות לפני `MODEL_PROXY_EXPIRY_TIME`, ועוד פעם אם מתקבל 401/403 מהשרת.
+- **רושם את ה-provider ב-OpenCode.** `setup_agent.py` בודק כל מודל שהטוקן
+  מאפשר לקרוא לו, וכותב את אלו שעובדים ל-`providers.kaggle` בקובץ
+  `~/.config/opencode/opencode.json` (עם גיבוי מתוייג-זמן לקובץ הקודם).
+- **סטרימינג ותמיכה בכלים.** מקטעי SSE מועברים כמו שהם, ו-`tools`,
+  `tool_choice`, `parallel_tool_calls` מועברים גם הם — כך שסוכנים שומרים על
+  יכולת function calling.
+- **דיווח מכסה.** `GET /quota` (או `quota_tool.py`, או `/kaggle-quota` בתוך
+  OpenCode) מחזיר כמה נשאר מהמכסה היומית והחודשית.
+- **שורד הפעלות מחדש.** `bridge_daemon.py` מפעיל מחדש את הגשר אם הוא נופל,
+  מרענן את רשימת המודלים כל 6 שעות, ומוגן ע"י מוטקס בשם ייחודי
+  (`Local\KaggleBridgeDaemon`) כדי שלא ירוץ פעמיים.
+- **מתקין את עצמו.** `KaggleBridgeSetup.exe` מבקש טוקן Kaggle, מתקין את ה-venv
+  של פייתון, כותב את הגדרות ה-provider, ורושם משימה מתוזמנת של Windows
+  (`KaggleBridge`, בהתחברות) כדי שלא יהיה צורך להפעיל שום דבר ידנית.
+
+### דרישות
+
+- Windows 10/11
+- Python 3.10+‏ (`py -3` או `python`)
+- חיבור לאינטרנט (התקנת חבילות, הפקת טוקן Kaggle, הסקת מודלים)
+
+### התחלה מהירה (עם המתקין)
+
+1. מורידים או בונים את `KaggleBridgeSetup.exe`.
+2. מריצים אותו, ומדביקים טוקן API של Kaggle מתוך
+   [kaggle.com/settings/api](https://www.kaggle.com/settings/api).
+3. פותחים את OpenCode, מריצים `/models`, בוחרים מודל `kaggle/...`.
+4. מקלידים `/kaggle-quota` בתוך OpenCode כדי לראות כמה מכסה נשארה.
+
+המתקין יוצר:
+
+```
+%LOCALAPPDATA%\KaggleBridge\        האפליקציה + .venv + לוגים
+~/.config/opencode/opencode.json    רשומת providers.kaggle (ממוזגת, עם גיבוי)
+~/.config/opencode/commands/        kaggle-quota.md
+```
+
+בתפריט Start: **Restart Kaggle Bridge**, **Kaggle Quota**, **Uninstall Kaggle Bridge**.
+
+### הרצה ידנית (בלי מתקין)
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\pip install -r requirements-bridge.txt
+
+# חד-פעמי: שמירת הטוקן והפקת מפתחות proxy
+$env:KAGGLE_API_TOKEN = "KGAT_..."
+.\.venv\Scripts\python -m kaggle benchmarks init -y
+
+# רישום ה-provider ב-OpenCode
+.\.venv\Scripts\python setup_agent.py
+
+# הרצת הגשר (או bridge_daemon.py כדי שישאר חי)
+.\.venv\Scripts\python kaggle_bridge.py
+```
+
+משתני סביבה שהגשר מכיר:
+
+| משתנה | משמעות | ברירת מחדל |
+| --- | --- | --- |
+| `KAGGLE_BRIDGE_PORT` | הפורט המקומי | `8766` |
+| `KAGGLE_BRIDGE_URL` | כתובת הבסיס שנכתבת ל-OpenCode | `http://127.0.0.1:8766/v1` |
+| `KAGGLE_BRIDGE_KEY` | כל ערך; הגשר מתעלם ממנו | `local` |
+| `MODEL_PROXY_URL`, `MODEL_PROXY_API_KEY` | נכתבים ע"י `kaggle benchmarks init -y` לתוך `.env` | — |
+
+### נקודות קצה (Endpoints)
+
+| שיטה | נתיב | מטרה |
+| --- | --- | --- |
+| GET | `/health` | `{ok, models, count, expiry}` |
+| GET | `/quota` | יתרות מכסה יומית/חודשית (מוזכרות ל-60 שנ') |
+| GET | `/v1/models` | רשימת מודלים בפורמט OpenAI |
+| POST | `/v1/chat/completions` | שיחה, עם או בלי סטרימינג |
+
+### מכסה
+
+```powershell
+.\.venv\Scripts\python quota_tool.py          # קריא לבני אדם
+.\.venv\Scripts\python quota_tool.py --json   # פורמט JSON
+```
+
+הנתונים מגיעים ישירות מהקריאה `kaggle benchmarks quota` של Kaggle (עם הטוקן
+שלכם), כך שבדיקת המכסה עצמה לא צורכת ממנה. קריאה ל-`/kaggle-quota` **בתוך**
+OpenCode כן שולחת את הפלט כפרומפט למודל, ולכן צורכת קריאה קטנה — הקיצור
+בתפריט Start וקריאת ה-HTTP חינמיים.
+
+### בניית המתקין
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_bridge_installer.ps1
+# -> dist\KaggleBridgeSetup.exe
+```
+
+בדיקות פנימיות:
+
+```powershell
+python .\installer\setup_bridge.py --selftest "$env:TEMP\kb_selftest"
+.\dist\KaggleBridgeSetup.exe --selftest "$env:TEMP\kb_exe_selftest"
+```
+
+### פתרון תקלות
+
+- לוג הגשר: `<install>\logs\bridge.log`
+- לוג הדמון: `<install>\logs\bridge-daemon.log`
+- בדיקת בריאות: <http://127.0.0.1:8766/health>
+- הפעלה מחדש: קיצור הדרך `Restart Kaggle Bridge` בתפריט Start
+- הסרה: קיצור הדרך `Uninstall Kaggle Bridge` בתפריט Start
+
+אם OpenCode כבר היה פתוח כשההתקנה הסתיימה — יש להפעיל אותו מחדש כדי שיקרא את
+`KAGGLE_BRIDGE_KEY`.
+
+### למה טריגר "בהתחברות" ולא "כש-OpenCode נפתח"
+
+Windows Task Scheduler לא יודע להפעיל משימה באופן אמין כשתהליך שרירותי עולה —
+ה-CLI של OpenCode לרוב רץ בתוך `node.exe`, וניטור יצירת תהליכים הוא פולשני
+מדי. לכן הגשר מופעל בהתחברות, נשאר רדום ברקע, וכבר מאזין עד שנפתח OpenCode.
+
+### מבנה הפרויקט
+
+| קובץ | תפקיד |
+| --- | --- |
+| `kaggle_bridge.py` | שרת HTTP, רוטציית מפתחות, העברת SSE, `/quota` |
+| `proxy_client.py` | קליינט OpenAI דק כלפי ה-proxy של Kaggle |
+| `bridge_daemon.py` | מפקח: הפעלה מחדש של הגשר, רענון מודלים, מופע יחיד |
+| `setup_agent.py` | בדיקת מודלים, מיזוג `providers.kaggle` לתוך OpenCode |
+| `quota_tool.py` | דוח מכסה יומית/חודשית |
+| `auto_update_models.py` | רענון תקופתי של רשימת המודלים |
+| `netfix.py`, `sitecustomize.py` | תיקון TLS לרשתות עם בדיקת SSL |
+| `installer/setup_bridge.py` | אשף ההתקנה (Tk) |
+| `build_bridge_installer.ps1` | בניית ה-EXE עם PyInstaller |
