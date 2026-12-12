@@ -72,6 +72,7 @@ APP_FILES = [
     "kaggle_bridge.py",
     "quota_tool.py",
     "proxy_client.py",
+    "chat.py",
     "setup_agent.py",
     "auto_update_models.py",
     "netfix.py",
@@ -210,12 +211,21 @@ def apply_ssl_fix(install: Path, log=print) -> None:
         return
     src = app_source_dir()
     for name in ("netfix.py", "sitecustomize.py"):
-        source = src / name
-        if not source.is_file():
+        if not (src / name).is_file():
             log(f"  ! חסר {name} - מדלג על תיקון SSL.")
             return
-        shutil.copy2(source, site / name)
-    log("  ✓ תיקון SSL ל-Python 3.13+ הועתק (NetFree / SSL inspection).")
+    shutil.copy2(src / "netfix.py", site / "netfix.py")
+    # Never clobber a sitecustomize that belongs to another package: fall back
+    # to a .pth hook, which runs at interpreter startup just like sitecustomize.
+    target = site / "sitecustomize.py"
+    if target.exists():
+        (site / "kaggle_netfix.pth").write_text(
+            "import netfix; netfix.apply()\n", encoding="utf-8"
+        )
+        log("  ✓ תיקון SSL הוטמע דרך .pth (לא נדרס sitecustomize קיים).")
+    else:
+        shutil.copy2(src / "sitecustomize.py", target)
+        log("  ✓ תיקון SSL ל-Python 3.13+ הועתק (NetFree / SSL inspection).")
 
 
 def pip_install(vp: Path, install: Path, log=print) -> None:
@@ -252,6 +262,16 @@ def normalize_token(token: str) -> str:
 
 def token_file() -> Path:
     return Path.home() / ".kaggle" / "access_token"
+
+
+def opencode_config_dir() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME")
+    root = Path(base) if base else Path.home() / ".config"
+    return root / "opencode"
+
+
+def opencode_config_path() -> Path:
+    return opencode_config_dir() / "opencode.json"
 
 
 def save_token(token: str, log=print) -> None:
@@ -384,7 +404,7 @@ def run_setup_agent(install: Path, log=print) -> bool:
         extra_env=env,
         timeout=900,
     )
-    cfg = Path.home() / ".config" / "opencode" / "opencode.json"
+    cfg = opencode_config_path()
     if cfg.exists():
         try:
             data = json.loads(cfg.read_text(encoding="utf-8"))
@@ -406,8 +426,7 @@ def write_quota_command(install: Path, log=print) -> bool:
     inside OpenCode.
     """
     try:
-        cfg_dir = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
-        commands = cfg_dir / "opencode" / "commands"
+        commands = opencode_config_dir() / "commands"
         commands.mkdir(parents=True, exist_ok=True)
         python = install / ".venv" / "Scripts" / "python.exe"
         tool = install / "quota_tool.py"
@@ -688,7 +707,7 @@ def run_pipeline(install: Path, token: str | None, autostart: bool = True, log=p
 
         log("\n[6/7] רושם את provider בשם kaggle ב-OpenCode.")
         if run_setup_agent(install, log):
-            cfg = Path.home() / ".config" / "opencode" / "opencode.json"
+            cfg = opencode_config_path()
             try:
                 data = json.loads(cfg.read_text(encoding="utf-8"))
                 result["models"] = len(data.get("providers", {}).get("kaggle", {}).get("models", {}))

@@ -184,11 +184,43 @@ def refresh_keys(force: bool = False) -> dict:
         return {"refreshed": ok, "expiry": os.getenv("MODEL_PROXY_EXPIRY_TIME")}
 
 
-def ensure_keys() -> None:
-    if key_needs_refresh():
+_refresh_state = threading.Lock()
+_refresh_running = False
+
+
+def ensure_keys(wait: bool = False) -> None:
+    """Make sure the proxy keys are fresh.
+
+    By default the refresh runs in the background so a request never blocks for
+    the minutes ``kaggle benchmarks init`` can take. Call with ``wait=True``
+    from one-shot setup scripts that need the new keys before they continue.
+    """
+    global _refresh_running
+    if not key_needs_refresh():
+        return
+
+    if wait:
         result = refresh_keys()
         if result.get("error"):
             print("bridge: " + result["error"], file=sys.stderr)
+        return
+
+    with _refresh_state:
+        if _refresh_running:
+            return
+        _refresh_running = True
+
+    def _worker() -> None:
+        global _refresh_running
+        try:
+            result = refresh_keys()
+            if result.get("error"):
+                print("bridge: " + result["error"], file=sys.stderr)
+        finally:
+            with _refresh_state:
+                _refresh_running = False
+
+    threading.Thread(target=_worker, daemon=True, name="kaggle-key-refresh").start()
 
 
 def fetch_quota(force: bool = False) -> dict:
@@ -287,13 +319,62 @@ class Handler(BaseHTTPRequestHandler):
         if _verbose:
             super().log_message(fmt, *args)
 
+    # -- local-only access -------------------------------------------------
+    def _cors_origin(self) -> str | None:
+        """Reflect the Origin only when it is this same local bridge.
+
+        A wildcard here would let any website the user visits call this proxy
+        (and spend their Kaggle quota), so only localhost origins pass.
+        """
+        origin = self.headers.get("Origin")
+        if not origin:
+            return None
+        host, port = self.server.server_address[0], self.server.server_address[1]
+        allowed = {
+            f"http://127.0.0.1:{port}",
+            f"http://localhost:{port}",
+            f"http://{host}:{port}",
+        }
+        return origin if origin in allowed else None
+
+    def _origin_allowed(self) -> bool:
+        return self.headers.get("Origin") is None or self._cors_origin() is not None
+
+    def _authorized(self) -> bool:
+        expected = (os.getenv("KAGGLE_BRIDGE_KEY") or "").strip()
+        if not expected:
+            return True
+        header = (self.headers.get("Authorization") or "").strip()
+        if header.lower().startswith("bearer "):
+            header = header[7:].strip()
+        return header == expected
+
+    def _guard(self) -> bool:
+        if not self._origin_allowed():
+            self._error(403, "cross-origin requests are not allowed", "forbidden")
+            return False
+        if not self._authorized():
+            self._error(
+                401,
+                "missing or wrong KAGGLE_BRIDGE_KEY (send it as a Bearer token)",
+                "invalid_api_key",
+            )
+            return False
+        return True
+
+    def _send_cors(self) -> None:
+        origin = self._cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+
     # -- output helpers ----------------------------------------------------
     def _json(self, status: int, payload: dict) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_cors()
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -314,13 +395,18 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- routes ------------------------------------------------------------
     def do_OPTIONS(self) -> None:  # noqa: N802
+        if not self._origin_allowed():
+            self._error(403, "cross-origin requests are not allowed", "forbidden")
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "*")
+        self._send_cors()
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
+        if not self._guard():
+            return
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
 
         if path == "/health":
@@ -361,6 +447,8 @@ class Handler(BaseHTTPRequestHandler):
         self._error(404, "not found", "not_found")
 
     def do_POST(self) -> None:  # noqa: N802
+        if not self._guard():
+            return
         path = self.path.split("?", 1)[0].rstrip("/")
 
         if path not in ("/v1/chat/completions", "/chat/completions"):
@@ -419,23 +507,31 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_cors()
         self.end_headers()
 
         try:
-            for chunk in chunks:
-                self.wfile.write(sse(chunk.model_dump()))
-                self.wfile.flush()
-            self.wfile.write(b"data: [DONE]\n\n")
-            self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            return
-        except Exception as exc:
             try:
-                self.wfile.write(sse({"error": {"message": error_message(exc), "type": "upstream_error"}}))
+                for chunk in chunks:
+                    self.wfile.write(sse(chunk.model_dump()))
+                    self.wfile.flush()
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as exc:
+                try:
+                    self.wfile.write(sse({"error": {"message": error_message(exc), "type": "upstream_error"}}))
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+        finally:
+            # Close the upstream stream even when the client disconnected
+            # mid-response, otherwise the httpx connection leaks per abort.
+            try:
+                chunks.close()
+            except Exception:
                 pass
 
 
@@ -480,7 +576,7 @@ def main() -> int:
         return 0
 
     if not args.no_refresh:
-        threading.Thread(target=ensure_keys, daemon=True).start()
+        ensure_keys()
 
     try:
         server = ThreadingHTTPServer((args.host, args.port), Handler)
@@ -491,6 +587,8 @@ def main() -> int:
 
     print(f"Kaggle Bridge -> http://{args.host}:{args.port}/v1")
     print(f"models: {', '.join(available_models()) or '(none)'}")
+    if not (os.getenv("KAGGLE_BRIDGE_KEY") or "").strip():
+        print("warning: KAGGLE_BRIDGE_KEY is not set - local request auth is disabled.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

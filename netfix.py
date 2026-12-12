@@ -14,6 +14,7 @@ exactly like Python 3.12 behaved.
 
 from __future__ import annotations
 
+import os
 import ssl
 import sys
 
@@ -54,25 +55,44 @@ def _patch(module, attribute: str) -> None:
             continue
 
 
+def _mode() -> str:
+    return (os.getenv("KAGGLE_BRIDGE_TLS_RELAX") or "auto").strip().lower()
+
+
 def apply() -> bool:
-    """Patch TLS defaults once. Returns True when the fix is active."""
+    """Patch TLS defaults once. Returns True when the fix is active.
+
+    ``KAGGLE_BRIDGE_TLS_RELAX`` controls the behaviour:
+
+    * ``auto`` (default) - relax only when the strict X.509 flag is on
+      (Python 3.13+), which is exactly when an inspecting root without
+      ``keyUsage`` would break;
+    * ``0`` / ``off`` - never relax, keep stock TLS verification;
+    * ``1`` / ``on`` - force the relaxation even on older Pythons.
+    """
     global _applied
     if _applied:
         return True
+
+    mode = _mode()
+    if mode in ("0", "off", "false", "no"):
+        _applied = True
+        return False
 
     strict = getattr(ssl, "VERIFY_X509_STRICT", 0)
     if not strict:
         _applied = True
         return False
 
-    try:
-        needs_fix = bool(ssl.create_default_context().verify_flags & strict)
-    except Exception:
-        needs_fix = False
-
-    if not needs_fix:
-        _applied = True
-        return False
+    forced = mode in ("1", "on", "true", "yes", "force")
+    if not forced:
+        try:
+            needs_fix = bool(ssl.create_default_context().verify_flags & strict)
+        except Exception:
+            needs_fix = False
+        if not needs_fix:
+            _applied = True
+            return False
 
     _patch(ssl, "create_default_context")
 

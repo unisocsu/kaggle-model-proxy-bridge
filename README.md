@@ -84,7 +84,8 @@ Environment variables the bridge understands:
 | --- | --- | --- |
 | `KAGGLE_BRIDGE_PORT` | Local port | `8766` |
 | `KAGGLE_BRIDGE_URL` | Base URL written into OpenCode | `http://127.0.0.1:8766/v1` |
-| `KAGGLE_BRIDGE_KEY` | Any value; the bridge ignores it | `local` |
+| `KAGGLE_BRIDGE_KEY` | Local bearer token clients must send; auth is off only when this is unset | `local` |
+| `KAGGLE_BRIDGE_TLS_RELAX` | `auto` (relax only where Python 3.13+ strict X.509 breaks inspecting roots), `0` to keep stock TLS checks, `1` to force the fix | `auto` |
 | `MODEL_PROXY_URL`, `MODEL_PROXY_API_KEY` | Filled by `kaggle benchmarks init -y` in `.env` | — |
 
 ## Endpoints
@@ -95,6 +96,10 @@ Environment variables the bridge understands:
 | GET | `/quota` | daily/monthly quota balances (cached 60 s) |
 | GET | `/v1/models` | OpenAI-style model list |
 | POST | `/v1/chat/completions` | chat completions, streaming or not |
+
+**Local-only access.** Requests carrying a non-local `Origin` are refused, and when
+`KAGGLE_BRIDGE_KEY` is set every request must send it as `Authorization: Bearer ...`.
+This stops any website you visit from spending your quota through the local bridge.
 
 ## Quota
 
@@ -146,6 +151,7 @@ is already listening by the time OpenCode opens.
 | --- | --- |
 | `kaggle_bridge.py` | HTTP server, key rotation, SSE passthrough, `/quota` |
 | `proxy_client.py` | thin OpenAI client for the Kaggle proxy |
+| `chat.py` | interactive multi-turn REPL behind `proxy_client.py --chat` |
 | `bridge_daemon.py` | supervisor: restart bridge, refresh models, single instance |
 | `setup_agent.py` | probe models, merge `providers.kaggle` into OpenCode config |
 | `quota_tool.py` | daily/monthly quota report |
@@ -238,7 +244,8 @@ $env:KAGGLE_API_TOKEN = "KGAT_..."
 | --- | --- | --- |
 | `KAGGLE_BRIDGE_PORT` | הפורט המקומי | `8766` |
 | `KAGGLE_BRIDGE_URL` | כתובת הבסיס שנכתבת ל-OpenCode | `http://127.0.0.1:8766/v1` |
-| `KAGGLE_BRIDGE_KEY` | כל ערך; הגשר מתעלם ממנו | `local` |
+| `KAGGLE_BRIDGE_KEY` | טוקן Bearer מקומי שהקליינטים חייבים לשלוח; האימות כבוי רק כשהוא ריק | `local` |
+| `KAGGLE_BRIDGE_TLS_RELAX` | `auto` (הקלה רק כשה-X.509 המחמיר של Python 3.13+ שובר roots של סינון), `0` לשמירה על בדיקות TLS רגילות, `1` לכפיית התיקון | `auto` |
 | `MODEL_PROXY_URL`, `MODEL_PROXY_API_KEY` | נכתבים ע"י `kaggle benchmarks init -y` לתוך `.env` | — |
 
 ### נקודות קצה (Endpoints)
@@ -249,6 +256,10 @@ $env:KAGGLE_API_TOKEN = "KGAT_..."
 | GET | `/quota` | יתרות מכסה יומית/חודשית (מוזכרות ל-60 שנ') |
 | GET | `/v1/models` | רשימת מודלים בפורמט OpenAI |
 | POST | `/v1/chat/completions` | שיחה, עם או בלי סטרימינג |
+
+**גישה מקומית בלבד.** בקשות עם `Origin` שאינו מקומי נדחות, וכש-`KAGGLE_BRIDGE_KEY`
+מוגדר כל בקשה חייבת לשלוח אותו כ-`Authorization: Bearer ...`. זה מונע מאתרים
+שתבקרו בהם לשרוף את המכסה דרך הגשר המקומי.
 
 ### מכסה
 
@@ -299,6 +310,7 @@ Windows Task Scheduler לא יודע להפעיל משימה באופן אמין
 | --- | --- |
 | `kaggle_bridge.py` | שרת HTTP, רוטציית מפתחות, העברת SSE, `/quota` |
 | `proxy_client.py` | קליינט OpenAI דק כלפי ה-proxy של Kaggle |
+| `chat.py` | REPL שיחה אינטראקטיבי מאחורי `proxy_client.py --chat` |
 | `bridge_daemon.py` | מפקח: הפעלה מחדש של הגשר, רענון מודלים, מופע יחיד |
 | `setup_agent.py` | בדיקת מודלים, מיזוג `providers.kaggle` לתוך OpenCode |
 | `quota_tool.py` | דוח מכסה יומית/חודשית |

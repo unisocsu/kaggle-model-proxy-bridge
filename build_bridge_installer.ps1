@@ -13,6 +13,7 @@ $data = @(
   "kaggle_bridge.py",
   "quota_tool.py",
   "proxy_client.py",
+  "chat.py",
   "setup_agent.py",
   "auto_update_models.py",
   "netfix.py",

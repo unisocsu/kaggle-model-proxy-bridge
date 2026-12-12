@@ -80,7 +80,7 @@ def catalog_models(timeout: float = 10) -> list[str]:
     if missing:
         return []
 
-    url = os.environ["MODEL_PROXY_URL"].rstrip("/")
+    url = _clean_base_url(os.environ["MODEL_PROXY_URL"]) + "/openapi/models"
     req = urllib.request.Request(
         url, headers={"Authorization": f"Bearer {os.environ['MODEL_PROXY_API_KEY']}"}
     )
@@ -116,7 +116,8 @@ def ask(
     messages: list[dict] = list(history or [])
     if system:
         messages.append({"role": "system", "content": system})
-    messages.append({"role": "user", "content": prompt})
+    if prompt:
+        messages.append({"role": "user", "content": prompt})
 
     # Model Proxy rejects `temperature` for many models; omit unless asked.
     kwargs.pop("temperature", None)
