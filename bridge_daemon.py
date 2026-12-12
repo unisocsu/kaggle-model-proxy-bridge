@@ -34,6 +34,7 @@ BASE_URL = f"http://{HOST}:{PORT}"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 MUTEX_NAME = "Local\\KaggleBridgeDaemon"
 REFRESH_SECONDS = int(os.getenv("KAGGLE_MODEL_REFRESH_EVERY", str(6 * 60 * 60)))
+HUNG_SECONDS = int(os.getenv("KAGGLE_BRIDGE_HUNG_SECONDS", "90"))
 LOG_DIR = ROOT / "logs"
 LOG_FILE = LOG_DIR / "bridge-daemon.log"
 MAX_LOG_BYTES = 1_500_000
@@ -128,6 +129,7 @@ def spawn_bridge() -> subprocess.Popen | None:
     creationflags = CREATE_NO_WINDOW
     # DETACHED_PROCESS would hide the child from the daemon's process tree;
     # keeping it attached lets us notice crashes and restart it.
+    handle = None
     try:
         handle = _bridge_log_handle()
         proc = subprocess.Popen(
@@ -143,6 +145,14 @@ def spawn_bridge() -> subprocess.Popen | None:
     except Exception as exc:
         log(f"could not start bridge: {exc}")
         return None
+    finally:
+        # The child inherited its own copy of the handle; close ours so a
+        # restart does not leak a file handle per spawn.
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
 
 
 def wait_until_healthy(seconds: int = 60) -> bool:
@@ -213,13 +223,40 @@ def run(once: bool = False) -> int:
                 pass
         return 0
 
+    unhealthy_since: float | None = None
     while True:
         try:
-            if not bridge_healthy():
+            if bridge_healthy():
+                unhealthy_since = None
+            else:
+                if unhealthy_since is None:
+                    unhealthy_since = time.time()
+                # A bridge that is alive but has stopped answering is worse
+                # than a crashed one: kill and respawn it after HUNG_SECONDS.
+                stuck = (
+                    child is not None
+                    and child.poll() is None
+                    and time.time() - unhealthy_since >= HUNG_SECONDS
+                )
+                if stuck:
+                    log(f"bridge unresponsive for {HUNG_SECONDS}s; restarting (pid={child.pid})")
+                    try:
+                        child.terminate()
+                        child.wait(timeout=10)
+                    except Exception:
+                        try:
+                            child.kill()
+                        except Exception:
+                            pass
+                    child = None
+                    unhealthy_since = None
+
                 if child is None or child.poll() is not None:
                     if child is not None:
                         log(f"bridge exited (code={child.returncode})")
+                        child = None
                     child = spawn_bridge()
+
                 if not wait_until_healthy(90):
                     log("bridge still not healthy; retrying")
 

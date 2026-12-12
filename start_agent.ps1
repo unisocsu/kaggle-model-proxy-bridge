@@ -26,6 +26,7 @@ if (-not (Get-Command opencode -ErrorAction SilentlyContinue)) {
 
 $env:KAGGLE_BRIDGE_KEY = "local"
 $env:KAGGLE_BRIDGE_PORT = "$Port"
+$env:KAGGLE_BRIDGE_URL = "http://127.0.0.1:$Port/v1"
 
 # Register the provider globally so the agent works in any project folder.
 & $py (Join-Path $root "setup_agent.py")
