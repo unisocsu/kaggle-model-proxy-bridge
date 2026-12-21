@@ -109,8 +109,16 @@ def release_mutex(handle) -> None:
 # ---------------------------------------------------------------------------
 
 def bridge_healthy(timeout: float = 3.0) -> bool:
+    # /health sits behind the bridge's auth guard, so send the same key the
+    # bridge expects. Without it the check gets 401 and the daemon thinks the
+    # bridge is hung, killing in-flight streams every HUNG_SECONDS.
+    key = (os.getenv("KAGGLE_BRIDGE_KEY") or "local").strip()
+    request = urllib.request.Request(
+        f"{BASE_URL}/health",
+        headers={"Authorization": f"Bearer {key}"},
+    )
     try:
-        with urllib.request.urlopen(f"{BASE_URL}/health", timeout=timeout) as resp:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
             return 200 <= resp.status < 300
     except (urllib.error.URLError, OSError, ValueError):
         return False
