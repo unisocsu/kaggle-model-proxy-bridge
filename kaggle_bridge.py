@@ -512,9 +512,59 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             try:
+                # Kaggle's proxy stamps finish_reason onto every tool-call chunk
+                # and closes with a second, empty "stop" chunk. OpenCode's
+                # OpenAI-chat adapter treats a tool-call delta that arrives
+                # after a chunk that already carried finish_reason as a
+                # protocol error and drops the whole step ("received content
+                # after the finish reason"). Delay finish_reason to a single
+                # synthetic final chunk, like a standard OpenAI-compatible
+                # server does.
+                template = None
+                last_usage = None
+                final_finish = None
+                saw_tool_call = False
                 for chunk in chunks:
-                    self.wfile.write(sse(chunk.model_dump()))
+                    payload = chunk.model_dump()
+                    choices = payload.get("choices") or []
+                    if payload.get("usage") is not None:
+                        last_usage = payload["usage"]
+                    if not choices:
+                        continue
+                    template = payload
+                    for choice in choices:
+                        delta = choice.get("delta") or {}
+                        if delta.get("tool_calls") or delta.get("function_call"):
+                            saw_tool_call = True
+                        reason = choice.get("finish_reason")
+                        if reason:
+                            if reason in ("tool_calls", "function_call"):
+                                final_finish = reason
+                            elif reason in ("length", "content_filter") or final_finish is None:
+                                final_finish = reason
+                            choice["finish_reason"] = None
+                    self.wfile.write(sse(payload))
                     self.wfile.flush()
+
+                if final_finish is None:
+                    final_finish = "tool_calls" if saw_tool_call else "stop"
+                final_chunk = {
+                    "id": (template or {}).get("id", ""),
+                    "object": "chat.completion.chunk",
+                    "created": (template or {}).get("created", 0),
+                    "model": (template or {}).get("model") or body.get("model", ""),
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": final_finish,
+                            "logprobs": None,
+                        }
+                    ],
+                }
+                if last_usage is not None:
+                    final_chunk["usage"] = last_usage
+                self.wfile.write(sse(final_chunk))
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
